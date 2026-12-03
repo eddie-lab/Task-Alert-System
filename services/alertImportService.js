@@ -10,7 +10,9 @@ const HEADERS = [
     "Description",
     "Subsidiary",
     "Collaborator Emails",
-    "Due Date",
+    "Due Day",
+    "Due Month",
+    "Due Year",
     "Due Time",
     "Frequency Value",
     "Frequency Unit",
@@ -123,6 +125,31 @@ function parseDueDate(value) {
     return raw;
 }
 
+function parseDueDateParts(rowObj) {
+    const dayValue = pick(rowObj, "Due Day");
+    const monthValue = pick(rowObj, "Due Month");
+    const yearValue = pick(rowObj, "Due Year");
+    if (!dayValue && !monthValue && !yearValue) return "";
+    if (!dayValue || !monthValue || !yearValue) return "invalid-date";
+
+    const day = Number(cellToString(dayValue));
+    const month = Number(cellToString(monthValue));
+    const year = Number(cellToString(yearValue));
+    if (!Number.isInteger(day) || !Number.isInteger(month) || !Number.isInteger(year)) {
+        return "invalid-date";
+    }
+
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (
+        date.getUTCFullYear() !== year ||
+        date.getUTCMonth() !== month - 1 ||
+        date.getUTCDate() !== day
+    ) {
+        return "invalid-date";
+    }
+    return formatDateYmdUtc(date);
+}
+
 function parseDueTime(value) {
     if (value instanceof Date && Number.isFinite(value.getTime())) {
         return formatTimeHm(value);
@@ -165,14 +192,14 @@ async function buildTemplateBuffer() {
 
     // Sample row — due date ~14 days ahead so validation passes when tried soon after download
     const sampleDue = new Date(Date.now() + 14 * 24 * 3600 * 1000);
-    const sampleYmd = formatDateYmd(sampleDue);
-
     sheet.addRow([
         "Monthly Bank Reconciliation",
         "Complete monthly bank reconciliation for the subsidiary.",
         SUBSIDIARIES[0],
         "colleague@example.com",
-        sampleYmd,
+        sampleDue.getDate(),
+        sampleDue.getMonth() + 1,
+        sampleDue.getFullYear(),
         "09:00",
         1,
         "month",
@@ -190,24 +217,60 @@ async function buildTemplateBuffer() {
         sheet.getColumn(index + 1).width = Math.min(28, Math.max(14, HEADERS[index].length + 2));
     });
 
-    // Simple lists for units (Excel data validation)
-    const unitSheet = workbook.addWorksheet("Lists");
-    unitSheet.getColumn(1).values = ["FrequencyUnit", "day", "week", "month", "quarter", "year"];
-    unitSheet.getColumn(2).values = ["ReminderUnit", "minute", "hour", "day"];
-    unitSheet.getColumn(3).values = ["EscalationUnit", "minute", "hour", "day"];
-    unitSheet.getColumn(4).values = ["YesNo", "Yes", "No"];
-    unitSheet.getColumn(5).values = ["Subsidiary", ...SUBSIDIARIES];
-    unitSheet.state = "hidden";
-
-    sheet.getColumn(8).eachCell({ includeEmpty: false }, (cell, rowNumber) => {
-        if (rowNumber > 1) {
-            cell.dataValidation = {
-                type: "list",
-                allowBlank: false,
-                formulae: ['"day,week,month,quarter,year"']
-            };
+    const firstDataRow = 2;
+    const lastDataRow = MAX_IMPORT_ROWS + 1;
+    const applyValidation = (columnNumber, validation) => {
+        for (let rowNumber = firstDataRow; rowNumber <= lastDataRow; rowNumber += 1) {
+            sheet.getCell(rowNumber, columnNumber).dataValidation = validation;
         }
+    };
+    const addDropdown = (columnNumber, options) => {
+        applyValidation(columnNumber, {
+            type: "list",
+            allowBlank: true,
+            formulae: [`"${options.join(",")}"`],
+            showErrorMessage: true,
+            errorTitle: "Choose a listed value",
+            error: "Select a value from the dropdown."
+        });
+    };
+    const addNumberRange = (columnNumber, type, min, max) => {
+        applyValidation(columnNumber, {
+            type,
+            operator: "between",
+            allowBlank: true,
+            formulae: [min, max],
+            showErrorMessage: true,
+            errorTitle: "Invalid number",
+            error: `Enter a value between ${min} and ${max}.`
+        });
+    };
+
+    addDropdown(3, SUBSIDIARIES);
+    addDropdown(5, Array.from({ length: 31 }, (_, index) => index + 1));
+    addDropdown(6, Array.from({ length: 12 }, (_, index) => index + 1));
+    addDropdown(7, Array.from({ length: 16 }, (_, index) => new Date().getFullYear() + index));
+    addDropdown(10, ["day", "week", "month", "quarter", "year"]);
+    addDropdown(12, ["minute", "hour", "day"]);
+    addDropdown(14, ["minute", "hour", "day"]);
+    addDropdown(15, ["Yes", "No"]);
+    addDropdown(17, ["hour", "day"]);
+    addNumberRange(9, "whole", 1, 1000);
+    addNumberRange(11, "decimal", 0, 100000);
+    addNumberRange(13, "whole", 0, 100000);
+    addNumberRange(16, "decimal", 0, 100000);
+    applyValidation(8, {
+        type: "time",
+        operator: "between",
+        allowBlank: true,
+        formulae: [0, 0.9999884259],
+        showErrorMessage: true,
+        errorTitle: "Invalid time",
+        error: "Enter a valid time of day."
     });
+    sheet.getColumn(5).numFmt = "00";
+    sheet.getColumn(6).numFmt = "00";
+    sheet.getColumn(7).numFmt = "0";
 
     const guide = workbook.addWorksheet("Instructions");
     guide.getColumn(1).width = 28;
@@ -218,7 +281,7 @@ async function buildTemplateBuffer() {
         ["Description", "Optional."],
         ["Subsidiary", "Required. Use the exact name from the Subsidiary list."],
         ["Collaborator Emails", "Optional. Separate multiple with ; or , — must match users in the system. You and these collaborators receive the alert emails, the same as when you create an alert one at a time."],
-        ["Due Date", "Required. Use YYYY-MM-DD (example: 2026-12-01). Must be in the future with Due Time."],
+        ["Due Day, Due Month, Due Year", "Choose each part from its dropdown. The selected date must be in the future with Due Time."],
         ["Due Time", "Required. 24-hour HH:mm (example: 09:00)."],
         ["Frequency Value", "Required whole number (e.g. 1)."],
         ["Frequency Unit", "day, week, month, quarter, or year."],
@@ -288,7 +351,9 @@ async function rowToAlertInput(rowObj, usersByEmail, forcedSubsidiary, creatorEm
     // addresses (the form allows typing extras too), so nobody silently stops getting emails.
     const legacyExtraRecipients = parseEmailList(pick(rowObj, "Recipient Emails", "Recipients"));
 
-    const dueDate = parseDueDate(pick(rowObj, "Due Date"));
+    const dueDate = parseDueDate(
+        pick(rowObj, "Due Date") || parseDueDateParts(rowObj)
+    );
     const dueTime = parseDueTime(pick(rowObj, "Due Time"));
     const subsidiary = forcedSubsidiary || cellToString(pick(rowObj, "Subsidiary"));
 
