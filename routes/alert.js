@@ -204,10 +204,18 @@ router.post("/import", (req, res) => {
                 ? null
                 : currentUser.subsidiary;
 
-            const parsed = await parseWorkbook(req.file.buffer, {
-                forcedSubsidiary,
-                creatorEmail: currentUser.email
-            });
+            let parsed;
+            try {
+                parsed = await parseWorkbook(req.file.buffer, {
+                    forcedSubsidiary,
+                    creatorEmail: currentUser.email
+                });
+            } catch (error) {
+                console.error("Unable to read alert import workbook:", error);
+                return res.status(400).json({
+                    message: error.message || "Unable to read the uploaded Excel file."
+                });
+            }
             if (parsed.error) {
                 return res.status(400).json({ message: parsed.error });
             }
@@ -813,10 +821,10 @@ router.delete("/:id", async (req, res) => {
             });
         }
 
-        if (!canManageAlert(currentUser, alerts[index])) {
+        if (!isAdmin(currentUser)) {
 
             return res.status(403).json({
-                message: "You do not have permission to delete this alert"
+                message: "Administrator access is required to delete alerts."
             });
         }
 

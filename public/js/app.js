@@ -506,11 +506,13 @@ function alertActionItems(alert) {
         items.push({ label: "Cancel alert", run: () => cancelAlert(alert.id) });
     }
 
-    items.push({
-        label: "Delete",
-        danger: true,
-        run: () => deleteAlert(alert.id)
-    });
+    if (currentUser && currentUser.role === "Administrator") {
+        items.push({
+            label: "Delete",
+            danger: true,
+            run: () => deleteAlert(alert.id)
+        });
+    }
 
     return items;
 }
@@ -1557,13 +1559,16 @@ async function importAlertTemplate(file) {
         }
         showBatchImportResult(payload);
         if (payload.created && payload.created.length) {
+            if (!payload.failed || payload.failed.length === 0) {
+                closeCreateAlert();
+            }
             await loadDashboard();
             await loadAlerts();
         }
     } catch (error) {
         console.error(error);
         showBatchImportResult({
-            message: "Unable to import alerts.",
+            message: error.message || "Unable to import alerts.",
             created: [],
             failed: []
         });
